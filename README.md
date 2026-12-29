@@ -205,7 +205,7 @@ battle_log(id PK, player, score, created_at)
 ## 相关项目
 
 - [rpc-tutorial](https://github.com/1582628386/rpc-tutorial)：本项目使用的 C++17 教学型 RPC 框架
-- [muduo-core](https://github.com/1883509/muduo-core)：本项目使用的 muduo 核心网络库
+- [muduo-core](https://github.com/1582628386/muduo-core)：本项目使用的 muduo 核心网络库
 
 ## 许可证
 
