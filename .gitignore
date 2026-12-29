@@ -1,0 +1,7 @@
+# 编译产物。
+build/
+# setup_deps.sh 下载的第三方依赖。
+.deps/
+# 运行时的 pid、日志、数据库/Redis 数据。
+runtime/
+logs/

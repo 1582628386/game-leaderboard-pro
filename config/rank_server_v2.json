@@ -1,0 +1,22 @@
+{
+  "servers_name_prefix": "rank_server_v2",
+  "servers_ip": "127.0.0.1",
+  "servers_port": 9112,
+  "max_connections": 1024,
+  "timeout": 5000,
+  "scheduler": {
+    "zk_namespace": "/cookrpc/rank_service",
+    "retry_interval": 1000,
+    "zk_host": "127.0.0.1",
+    "zk_port": 2181,
+    "load_balance_strategy": "round"
+  },
+  "thread_pool": {
+    "max_threads": 4,
+    "core_threads": 2,
+    "queue_size": 1024,
+    "keep_alive_time": 60
+  },
+  "load_balance_strategy": "round",
+  "register_config": "config/rank_registry_v2.json"
+}

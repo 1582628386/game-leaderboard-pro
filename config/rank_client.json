@@ -1,0 +1,8 @@
+{
+  "zk_host": "127.0.0.1",
+  "zk_port": 2181,
+  "zk_namespace": "/cookrpc/rank_service",
+  "server_port": 9102,
+  "timeout_ms": 1000,
+  "retry_times": 2
+}
