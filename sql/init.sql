@@ -26,6 +26,16 @@ CREATE TABLE IF NOT EXISTS player_scores (
   PRIMARY KEY (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 排行榜补偿表：MySQL 写成功但 Redis 写失败时记录玩家，后台任务重试。
+CREATE TABLE IF NOT EXISTS player_scores_dirty (
+  name VARCHAR(64) NOT NULL,
+  retry_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (name),
+  KEY idx_rank_dirty_updated (updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 战斗日志表：战斗服使用。
 -- 每次 Fight 写一条，用于演示 MySQL 写入和连接池。
 CREATE TABLE IF NOT EXISTS battle_log (

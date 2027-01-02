@@ -272,6 +272,10 @@ private:
         std::string player;
         // 还没拼成完整一行的输入缓冲。
         std::string input;
+        // 每个连接当前参与的帧同步战斗。
+        std::string battleId;
+        // 对手玩家；当前帧同步演示为两人同场。
+        std::string battleOpponent;
     };
 
     // 处理一行指令的结果。
@@ -551,6 +555,124 @@ private:
                 }
             }
         }
+        // -------------------- BATTLE_START：创建帧同步战斗 --------------------
+        else if (command == "BATTLE_START")
+        {
+            if (session.player.empty())
+                result.reply = "ERR 请先发送 HELLO 玩家名 登录。\n";
+            else if (words.size() != 2)
+                result.reply = "ERR 用法：BATTLE_START 对手玩家名\n";
+            else if (!game::ValidPlayerName(words[1]) || words[1] == session.player)
+                result.reply = "ERR 对手玩家名不合法。\n";
+            else if (!session.battleId.empty())
+                result.reply = "ERR 当前连接已经在战斗中，请先 BATTLE_ABORT。\n";
+            else
+            {
+                nlohmann::json request;
+                request["player_a"] = session.player;
+                request["player_b"] = words[1];
+                const nlohmann::json response = battle_.Call("Start", request);
+                if (!response.value("ok", false))
+                    result.reply = "ERR 创建战斗失败：" +
+                                   response.value("error", std::string("unknown")) + "\n";
+                else
+                {
+                    session.battleId = response.value("battle_id", std::string());
+                    session.battleOpponent = words[1];
+                    result.reply = "OK BATTLE_START " + session.battleId +
+                                   " 对手=" + session.battleOpponent + "\n";
+                }
+            }
+        }
+        // -------------------- FRAME_INPUT：提交一帧操作 --------------------
+        else if (command == "FRAME_INPUT")
+        {
+            if (session.player.empty())
+                result.reply = "ERR 请先发送 HELLO 玩家名 登录。\n";
+            else if (session.battleId.empty())
+                result.reply = "ERR 请先发送 BATTLE_START 对手玩家名。\n";
+            else if (words.size() != 4)
+                result.reply = "ERR 用法：FRAME_INPUT 帧号 操作 目标\n";
+            else
+            {
+                long long frameId = 0;
+                long long action = 0;
+                if (!ParseLongLong(words[1], 0, 1000000000LL, frameId) ||
+                    !ParseLongLong(words[2], 0, 2, action))
+                {
+                    result.reply = "ERR 非法帧号或操作；操作只能是 0/1/2。\n";
+                }
+                else
+                {
+                    nlohmann::json request;
+                    request["battle_id"] = session.battleId;
+                    request["frame_id"] = frameId;
+                    request["player"] = session.player;
+                    request["action"] = action;
+                    request["target"] = words[3];
+                    const nlohmann::json response = battle_.Call("Input", request);
+                    if (!response.value("ok", false))
+                        result.reply = "ERR 帧输入失败：" +
+                                       response.value("error", std::string("unknown")) + "\n";
+                    else
+                        result.reply = "OK FRAME_INPUT " + std::to_string(frameId) +
+                                       " 分数A=" + std::to_string(response.value("score_a", 0LL)) +
+                                       " 分数B=" + std::to_string(response.value("score_b", 0LL)) +
+                                       " 完成=" + (response.value("finished", false) ? "1" : "0") +
+                                       "\n" + response.dump() + "\n";
+                }
+            }
+        }
+        // -------------------- FRAME_REQ：补发最近三帧 --------------------
+        else if (command == "FRAME_REQ")
+        {
+            if (session.battleId.empty())
+                result.reply = "ERR 请先发送 BATTLE_START 对手玩家名。\n";
+            else if (words.size() != 2)
+                result.reply = "ERR 用法：FRAME_REQ 帧号\n";
+            else
+            {
+                long long frameId = 0;
+                if (!ParseLongLong(words[1], 0, 1000000000LL, frameId))
+                    result.reply = "ERR 非法帧号。\n";
+                else
+                {
+                    nlohmann::json request;
+                    request["battle_id"] = session.battleId;
+                    request["frame_id"] = frameId;
+                    const nlohmann::json response = battle_.Call("FrameRequest", request);
+                    if (!response.value("ok", false))
+                        result.reply = "ERR 补帧失败：" +
+                                       response.value("error", std::string("unknown")) + "\n";
+                    else
+                        result.reply = "OK FRAME_REQ " + response.dump() + "\n";
+                }
+            }
+        }
+        // -------------------- FRAME_STATE：返回当前帧状态和最近三帧 --------------------
+        else if (command == "FRAME_STATE")
+        {
+            if (session.battleId.empty())
+                result.reply = "ERR 请先发送 BATTLE_START 对手玩家名。\n";
+            else
+            {
+                nlohmann::json request;
+                request["battle_id"] = session.battleId;
+                const nlohmann::json response = battle_.Call("State", request);
+                if (!response.value("ok", false))
+                    result.reply = "ERR 查询帧状态失败：" +
+                                   response.value("error", std::string("unknown")) + "\n";
+                else
+                    result.reply = "OK FRAME_STATE " + response.dump() + "\n";
+            }
+        }
+        // -------------------- BATTLE_ABORT：清空会话中的战斗状态 --------------------
+        else if (command == "BATTLE_ABORT")
+        {
+            session.battleId.clear();
+            session.battleOpponent.clear();
+            result.reply = "OK BATTLE_ABORT\n";
+        }
         // -------------------- SUBMIT：手动提交分数 --------------------
         else if (command == "SUBMIT")
         {
@@ -740,7 +862,12 @@ private:
             result.reply =
                 "OK HELP\n"
                 "HELLO 玩家名      绑定玩家到当前连接\n"
-                "BATTLE            随机战斗一次并自动提交分数\n"
+                "BATTLE            兼容旧版随机战斗\n"
+                "BATTLE_START 对手  创建帧同步战斗\n"
+                "FRAME_INPUT 帧号 操作 目标  提交一帧输入，操作 0/1/2\n"
+                "FRAME_REQ 帧号    补发最近三帧中的指定帧\n"
+                "FRAME_STATE       查看当前帧状态和最近三帧\n"
+                "BATTLE_ABORT      清空当前战斗状态\n"
                 "SUBMIT 分数       提交成绩（只保留历史最高分）\n"
                 "TOP [N]           查看前 N 名，默认 10，最多 100\n"
                 "RANK [玩家名]     查看名次，不填名字就查自己\n"

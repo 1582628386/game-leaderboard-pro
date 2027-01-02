@@ -12,7 +12,7 @@
 - 登录、排行榜、战斗三个独立 RPC 服务，通过 ZooKeeper 注册和发现
 - Redis 保存排行榜 ZSET 和在线玩家集合，MySQL 持久化玩家、成绩和战斗日志
 - Redis / MySQL 连接池封装
-- 支持 `HELLO`、`SUBMIT`、`TOP`、`RANK`、`BATTLE`、`WHO`、`INFO`、`PING`、`HELP`、`QUIT`
+- 支持 `HELLO`、`SUBMIT`、`TOP`、`RANK`、`BATTLE_START`、`FRAME_INPUT`、`FRAME_REQ`、`FRAME_STATE`、`WHO`、`INFO`、`PING`、`HELP`、`QUIT`
 - 支持排行榜服务滚动更新：网关和玩家连接不需要断开
 - 包含基础冒烟测试和不断连接滚动更新演示脚本
 
@@ -110,15 +110,64 @@ nc 127.0.0.1 9001
 支持的指令：
 
 ```text
-HELLO 玩家名       绑定玩家到当前连接
-BATTLE             随机战斗一次，并自动提交成绩
-SUBMIT 分数        手动提交成绩（只保留历史最高分）
-TOP [N]            查看前 N 名
-RANK [玩家名]      查看名次（不填名字查自己）
-WHO                查看在线玩家
-INFO               查看统计
+HELLO 玩家名             绑定玩家到当前连接
+BATTLE_START 对手玩家名   创建帧同步战斗
+FRAME_INPUT 帧号 操作 目标 提交一帧输入（操作 0/1/2）
+FRAME_REQ 帧号            补发最近三帧中的指定帧
+FRAME_STATE              查看当前帧状态和最近三帧
+BATTLE_ABORT             清空当前战斗状态
+BATTLE                   兼容旧版随机战斗
+SUBMIT 分数              手动提交成绩（只保留历史最高分）
+TOP [N]                  查看前 N 名
+RANK [玩家名]            查看名次（不填名字查自己）
+WHO                      查看在线玩家
+INFO                     查看统计
 PING / HELP / QUIT
 ```
+
+## 帧同步战斗链路
+
+战斗服支持确定性帧同步演示，战斗流程如下：
+
+```text
+BATTLE_START 对手玩家名
+  -> 战斗服创建 BattleSession，返回 battle_id
+FRAME_INPUT 帧号 操作 目标
+  -> 按帧号进入乱序窗口
+  -> 收到连续帧后生成服务端权威帧
+  -> 保存最近 3 帧作为冗余缓存
+FRAME_REQ 帧号
+  -> 从最近 3 帧补齐丢失帧
+FRAME_STATE
+  -> 查看当前帧进度、双方数值和最近三帧
+```
+
+帧同步窗口按 `frame_id` 推动：当前帧之后、但缺少前置帧的输入会先缓存，收到缺失帧后再按顺序执行。服务端固定玩家排序和随机种子，生成 `checksum` 用于确定性校验。战斗服只保存活跃战斗的最近三帧，不把帧缓存无限堆在内存里。
+
+## 排行榜一致性与分片
+
+排行榜以 MySQL `player_scores` 为最终数据源，以 Redis ZSet 为实时查询层。
+
+- `Submit` 先更新 MySQL 的 `best_score = GREATEST(best_score, score)`，再执行 Redis `ZADD ... GT`，低分不会覆盖高分。
+- 如果 MySQL 写成功但 Redis 写失败，玩家会被写入 `player_scores_dirty`，后台补偿线程会定时从 MySQL 重新读取最高分并补写 Redis。
+- 服务启动时仍会执行 `SyncFromMysql()` 做全量兜底恢复。
+- 默认使用单个 `leaderboard` ZSet，兼容原有部署。设置 `RANK_SHARD_COUNT=N` 后，玩家按稳定哈希写入 `leaderboard:shard:0` 到 `leaderboard:shard:N-1`；`TOP` 会从每个分片取候选后做归并，`RANK` 会用本分片名次加其他分片高于自己分数的人数计算全局排名。
+
+开启分片后需要重启 `rank_server`，首次启动会通过 `SyncFromMysql()` 重新填充对应的分片 key；不要在线上直接从单 key 切换分片，需先做数据迁移或双写校验。
+
+### 压测与排名校验
+
+```bash
+python3 tests/load_test.py --clients 16 --requests 1000 --players 1000
+```
+
+脚本会并发执行 `SUBMIT`、`TOP`、`RANK`，输出总请求数、错误率、QPS 和 P50/P95/P99 延迟。
+
+```bash
+python3 tests/verify_rank.py --shards 1
+```
+
+如果开启了分片，传入相同的 `--shards N`，脚本会对比 MySQL `player_scores` 与 Redis ZSet 的前 N 名和分数，发现不一致时直接退出。
 
 ## 非闪断滚动更新
 
@@ -171,6 +220,9 @@ game-leaderboard-pro/
 │   └── battle/                    # 战斗 RPC 服务
 └── tests/
     ├── smoke.py                   # 基础指令测试
+    ├── battle_frame.py            # 帧同步、乱序窗口和三帧补发测试
+    ├── load_test.py               # 排行榜并发压测
+    ├── verify_rank.py             # MySQL / Redis 排名一致性校验
     └── live_update.py             # 不中断连接的滚动更新演示
 ```
 
@@ -181,12 +233,14 @@ game-leaderboard-pro/
 ```sql
 players(id, name UNIQUE, created_at, last_login_at)
 player_scores(name PK, best_score, updated_at)
+player_scores_dirty(name PK, retry_count, created_at, updated_at)
 battle_log(id PK, player, score, created_at)
 ```
 
 ### Redis
 
 - `leaderboard`：ZSET，member 为玩家名，score 为历史最高分
+- `leaderboard:shard:N`：开启 `RANK_SHARD_COUNT` 后使用的分片 ZSET
 - `online_players`：SET，保存当前在线玩家名
 
 排行榜服务启动时会执行 `SyncFromMysql()`，把 MySQL 中的 `player_scores` 补写进 Redis，避免 Redis 数据丢失后榜单为空。
@@ -194,7 +248,7 @@ battle_log(id PK, player, score, created_at)
 ## 已知简化与学习点
 
 1. 当前 RPC 调用是同步的，可能阻塞网关 IO 线程；生产环境建议移到工作线程池
-2. MySQL 写 Redis 不是分布式事务，当前以 MySQL 为准
+2. MySQL 写 Redis 不是分布式事务，当前以 MySQL 为准；Redis 写失败会进入 `player_scores_dirty` 补偿表
 3. 网关异常退出时，Redis 在线集合可能残留记录
 4. 网关自身仍是单点，项目重点是业务层滚动更新
 5. SQL 目前使用 `mysql_real_escape_string` 转义，生产环境建议使用预编译语句

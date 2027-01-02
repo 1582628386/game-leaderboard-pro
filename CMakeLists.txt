@@ -235,6 +235,7 @@ set_target_properties(rank_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_B
 add_executable(battle_server
   src/battle/battle_main.cpp
   src/battle/battle_service.cpp
+  src/battle/battle_sim.cpp
   src/common/mysql_pool.cpp
   src/common/rpc_server_runner.cpp
 )
